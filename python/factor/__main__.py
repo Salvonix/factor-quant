@@ -4,6 +4,7 @@
     python -m factor prices --root data                daily prices for every past and present member
     python -m factor prices --root data --refresh      download every ticker again (after splits, new data)
     python -m factor coverage --root data              how much of the index the prices cover, per year
+    python -m factor backtest --root data --start 2010 equal-weight S&P 500 members against holding SPY
 """
 from __future__ import annotations
 
@@ -13,7 +14,8 @@ from datetime import date
 
 import pandas as pd
 
-from factor import coverage, prices, universe
+from factor import backtest, coverage, metrics, prices, universe
+from factor import panel as panel_mod
 
 BENCHMARKS = ["SPY"]                  # downloaded with the members: the benchmark, with its dividends
 
@@ -32,7 +34,15 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("coverage", help="share of index members with prices, per year")
     c.add_argument("--from", dest="start", default=None, help="first month (default: 1996)")
     c.add_argument("--csv", default=None, help="also write the per-membership table to this CSV")
-    for s in (u, p, c):
+    b = sub.add_parser("backtest", help="run the strategies against holding SPY")
+    b.add_argument("--start", default="2010-01-01")
+    b.add_argument("--end", default=None)
+    b.add_argument("--freq", choices=["M", "Q", "Y"], default="M", help="rebalance monthly, quarterly, yearly")
+    b.add_argument("--capital", type=float, default=100_000.0)
+    b.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
+    b.add_argument("--slippage", type=float, default=5.0, help="basis points per side (default 5)")
+    b.add_argument("--taxable", action="store_true", help="dividends taxed as in a Japanese taxable account")
+    for s in (u, p, c, b):
         s.add_argument("--root", default="data", help="data folder (default: data)")
     a = ap.parse_args(argv)
 
@@ -46,12 +56,20 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "prices":
         t = universe.load(a.root)
-        tickers = a.tickers or [*universe.ever_members(t, start=a.since), *BENCHMARKS]
+        every = universe.ever_members(t, start=a.since)
+        tickers = a.tickers or [*[x for x in every if universe.priceable(x)], *BENCHMARKS]
+        reused = [x for x in every if not universe.priceable(x)]
+        if reused and not a.tickers:
+            print(f"{len(reused)} membership(s) of companies whose ticker now belongs to another company "
+                  f"are skipped (no prices on Yahoo), e.g. {', '.join(reused[:3])}")
         got, lost = prices.download(tickers, a.root, start=date.fromisoformat(a.start), refresh=a.refresh,
                                     retry_missing=a.retry_missing, echo=lambda x: print(x, flush=True))
         print(f"stored {len(got)}, not found on Yahoo {len(lost)} (listed in "
               f"{a.root}/prices/{prices.MISSING}); next: python -m factor coverage --root {a.root}")
         return 0
+
+    if a.cmd == "backtest":
+        return run_backtest(a)
 
     t = universe.load(a.root)
     table = coverage.monthly(t, a.root, start=a.start)
@@ -68,6 +86,28 @@ def main(argv: list[str] | None = None) -> int:
     if a.csv:
         iv.to_csv(a.csv, index=False)
         print(f"per-membership table: {a.csv}")
+    return 0
+
+
+def run_backtest(a) -> int:
+    from intraday.backtest.costs import moomoo_advanced, moomoo_basic
+
+    t = universe.load(a.root)
+    names = universe.ever_members(t, start=a.start, end=a.end)
+    p = panel_mod.load(a.root, [n for n in names if prices.path(a.root, n).exists()])
+    costs = (moomoo_advanced if a.course == "advanced" else moomoo_basic)(slippage_bps=a.slippage)
+    tax = backtest.TAX_JAPAN_TAXABLE if a.taxable else backtest.TAX_US_WITHHOLDING
+    common = dict(start=a.start, end=a.end, capital=a.capital, costs=costs, freq=a.freq, dividend_tax=tax)
+    bench = backtest.run(p, backtest.hold("SPY"), name="hold SPY", **common)
+    variants = [backtest.run(p, backtest.equal_weight(), intervals=t, name="equal weight, all members", **common)]
+    shown = metrics.table(variants, bench)
+    pct = ["total_return", "cagr", "volatility", "max_drawdown", "worst_year", "turnover_per_year",
+           "alpha_per_year", "excess_cagr"]
+    shown[pct] = shown[pct].astype(float).mul(100).round(2)
+    with pd.option_context("display.width", 200, "display.max_columns", 30):
+        print(shown.rename(columns={c: c + " %" for c in pct}).to_string())
+        print("\nReturn per calendar year (%):")
+        print((metrics.yearly_returns(bench, *variants) * 100).round(1).to_string())
     return 0
 
 

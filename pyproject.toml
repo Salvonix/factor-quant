@@ -8,7 +8,13 @@ version = "0.1.0"
 description = "Backtests stock-selection factors (momentum, dividend growth) on S&P 500 members as they were at each date, with moomoo costs, dividend tax and walk-forward testing against SPY"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy", "pandas", "pyarrow"]
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyarrow",
+    # moomoo fee models, drawdown and attribution, walk-forward selection (no optlib or broker needed)
+    "intraday-quant @ git+https://github.com/Salvonix/intraday-quant.git@3496a15fc0cd50fa516ffeb25dfe7920670559f1",
+]
 
 [project.optional-dependencies]
 data = ["yfinance>=0.2.50"]

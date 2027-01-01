@@ -56,7 +56,7 @@ def intervals(intervals_table: pd.DataFrame, root, spans: dict | None = None, to
     rows = []
     for r in intervals_table.itertuples():
         end = r.end if pd.notna(r.end) else today
-        span = spans.get(r.ticker)
+        span = spans.get(getattr(r, "series", r.ticker))
         if span is None or span[0] > end or span[1] < r.start:
             status, covered_from, covered_to = "none", None, None
         else:
@@ -65,7 +65,8 @@ def intervals(intervals_table: pd.DataFrame, root, spans: dict | None = None, to
             early = (end - hi) > STALE
             status = "partial" if late or early else "full"
             covered_from, covered_to = lo.date(), hi.date()
-        rows.append({"ticker": r.ticker, "company": r.company, "start": r.start.date(),
+        rows.append({"ticker": r.ticker, "series": getattr(r, "series", r.ticker), "company": r.company,
+                     "start": r.start.date(),
                      "end": r.end.date() if pd.notna(r.end) else None, "status": status,
                      "covered_from": covered_from, "covered_to": covered_to})
     return pd.DataFrame(rows)

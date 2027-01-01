@@ -60,8 +60,11 @@ def tidy(raw: pd.DataFrame) -> pd.DataFrame:
 
 def yahoo_fetch(symbols: list[str], start: date) -> dict[str, pd.DataFrame]:
     """Download daily bars with dividends and splits for several Yahoo symbols at once."""
+    import logging
+
     import yfinance as yf
 
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)   # "possibly delisted" for every missing one
     data = yf.download(symbols, start=str(start), auto_adjust=False, actions=True, group_by="ticker",
                        progress=False, threads=True)
     out = {}

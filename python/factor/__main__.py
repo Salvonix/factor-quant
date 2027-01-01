@@ -3,6 +3,7 @@
     python -m factor universe --root data              download the S&P 500 membership history
     python -m factor prices --root data                daily prices for every past and present member
     python -m factor prices --root data --refresh      download every ticker again (after splits, new data)
+    python -m factor fill --root data                  what Yahoo lacks, from Tiingo (TIINGO_API_KEY; paced)
     python -m factor coverage --root data              how much of the index the prices cover, per year
     python -m factor backtest --root data --start 2010 equal-weight S&P 500 members against holding SPY
 """
@@ -14,10 +15,10 @@ from datetime import date
 
 import pandas as pd
 
-from factor import backtest, coverage, metrics, prices, universe
+from factor import backtest, coverage, metrics, prices, tiingo, universe
 from factor import panel as panel_mod
 
-BENCHMARKS = ["SPY"]                  # downloaded with the members: the benchmark, with its dividends
+BENCHMARKS = ["SPY", "RSP"]           # downloaded with the members: SPY, and RSP (the equal-weighted S&P 500 ETF)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -31,6 +32,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--refresh", action="store_true", help="download tickers already stored again")
     p.add_argument("--retry-missing", action="store_true", help="try again tickers Yahoo had nothing for")
     p.add_argument("--tickers", nargs="*", help="only these tickers")
+    f = sub.add_parser("fill", help="download from Tiingo the companies Yahoo had nothing for")
+    f.add_argument("--since", default="2000-01-01", help="only series that were members on or after this date")
+    f.add_argument("--limit", type=int, default=None, help="at most this many requests this run")
+    f.add_argument("--per-hour", type=int, default=48, help="pace (the free account allows about 50 an hour)")
     c = sub.add_parser("coverage", help="share of index members with prices, per year")
     c.add_argument("--from", dest="start", default=None, help="first month (default: 1996)")
     c.add_argument("--csv", default=None, help="also write the per-membership table to this CSV")
@@ -42,7 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     b.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
     b.add_argument("--slippage", type=float, default=5.0, help="basis points per side (default 5)")
     b.add_argument("--taxable", action="store_true", help="dividends taxed as in a Japanese taxable account")
-    for s in (u, p, c, b):
+    for s in (u, p, f, c, b):
         s.add_argument("--root", default="data", help="data folder (default: data)")
     a = ap.parse_args(argv)
 
@@ -71,6 +76,23 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "backtest":
         return run_backtest(a)
 
+    if a.cmd == "fill":
+        t = universe.load(a.root)
+        try:
+            tiingo.token()
+        except RuntimeError as exc:
+            print(exc)
+            return 1
+        try:
+            counts = tiingo.fill(t, a.root, since=a.since, limit=a.limit, per_hour=a.per_hour,
+                                 echo=lambda x: print(x, flush=True))
+        except KeyboardInterrupt:
+            print("stopped; the next run carries on")
+            return 0
+        print("done: " + (", ".join(f"{v} {k}" for k, v in sorted(counts.items())) or "nothing to do")
+              + f"; next: python -m factor coverage --root {a.root}")
+        return 0
+
     t = universe.load(a.root)
     table = coverage.monthly(t, a.root, start=a.start)
     with pd.option_context("display.width", 120, "display.max_rows", 100):
@@ -94,12 +116,15 @@ def run_backtest(a) -> int:
 
     t = universe.load(a.root)
     names = universe.ever_members(t, start=a.start, end=a.end)
-    p = panel_mod.load(a.root, [n for n in names if prices.path(a.root, n).exists()])
+    extra = [x for x in ("RSP",) if prices.path(a.root, x).exists()]
+    p = panel_mod.load(a.root, [n for n in names if prices.path(a.root, n).exists()] + extra)
     costs = (moomoo_advanced if a.course == "advanced" else moomoo_basic)(slippage_bps=a.slippage)
     tax = backtest.TAX_JAPAN_TAXABLE if a.taxable else backtest.TAX_US_WITHHOLDING
     common = dict(start=a.start, end=a.end, capital=a.capital, costs=costs, freq=a.freq, dividend_tax=tax)
     bench = backtest.run(p, backtest.hold("SPY"), name="hold SPY", **common)
     variants = [backtest.run(p, backtest.equal_weight(), intervals=t, name="equal weight, all members", **common)]
+    if extra:                              # the real equal-weighted index: the gap to it measures the missing data
+        variants.append(backtest.run(p, backtest.hold("RSP"), name="hold RSP (equal-weight ETF)", **common))
     shown = metrics.table(variants, bench)
     pct = ["total_return", "cagr", "volatility", "max_drawdown", "worst_year", "turnover_per_year",
            "alpha_per_year", "excess_cagr"]

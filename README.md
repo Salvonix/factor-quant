@@ -14,7 +14,7 @@ It follows [intraday-quant](https://github.com/Salvonix/intraday-quant), which f
 
 | Step | Status | What |
 |---|---|---|
-| 1. Data | Done | S&P 500 members on each day since 1996; daily prices and dividends for every past and present member; coverage report |
+| 1. Data | Done | S&P 500 members on each day since 1996; daily prices and dividends from Yahoo, delisted companies from Tiingo; coverage report; RSP as a check on what is still missing |
 | 2. Engine | Done | Monthly (or quarterly, yearly) rebalancing; moomoo fees and slippage (from intraday-quant); total returns with the US dividend tax taken off; SPY as the benchmark, with its dividends |
 | 3. Momentum | | 12-month return skipping the last month; top 10-20% equal weight; crash periods; walk-forward choice of the variant |
 | 4. Dividend growth | | Ten years of increases, known at each date; compared with momentum and SPY |
@@ -31,7 +31,9 @@ Two corrections make it usable with Yahoo's prices, which are filed under each c
 - **Renames.** Facebook traded as FB until 2022-06-09 and as META since. The source's change log marks 176 such ticker changes; following them, each membership gets a **series**, the ticker at the end of its chain of renames, and prices are looked up by series (FB's years use META's history). 156 memberships are renamed this way.
 - **Reused tickers.** Washington Mutual traded as WM until its bankruptcy in 2008; Waste Management has been WM since 2009. Yahoo's WM is Waste Management only. When two different companies end up with the same series, the one holding the ticker last keeps it and the other gets a series of its own, `WM@20080930`, which has no prices and is counted as missing rather than priced with another company's history. 44 memberships are split off this way.
 
-That leaves 1,233 series, 1,194 of which can have prices on Yahoo.
+- **Takeovers of a ticker.** When an acquirer took over the target's ticker while both were in the index (NationsBank became BAC in 1998, ACE became CB in 2016, Chase Manhattan became JPM in 2001), the list shows one membership of that ticker from 1996, named after today's company. Yahoo's history under the ticker is the acquirer's. Such a membership is cut on the day of the rename: before it, the target (a series of its own, with no prices); from it, the acquirer, linked to its old ticker. Twelve such renames, among them the big bank mergers of 1998-2001; a second share class folded into the first (Comcast's CMCSK into CMCSA) is the same company and is left whole.
+
+That leaves 1,228 series, 1,182 of which can have prices on Yahoo or Tiingo.
 
 ## Data
 
@@ -44,6 +46,19 @@ python -m factor coverage --root data      # what share of the members on each d
 Prices are stored one file per ticker, `data/prices/<TICKER>.parquet`: open, high, low, close (adjusted for splits, not for dividends), Yahoo's dividend-adjusted close for cross-checks, volume, dividends per share on the ex-date and splits. The backtest will compute total returns from the close and the dividends itself, so it can take the US withholding tax off each dividend. `--refresh` downloads everything again (Yahoo rewrites a stock's history when it splits); `--since 2010-01-01` limits the download to tickers that were members from that date on.
 
 **The gap.** Yahoo has no history for many companies that left the index (acquired, bankrupt, taken private). Its download log says "possibly delisted" for each of them; that is expected, not an error. The coverage report measures it: per year, the average and lowest share of the members with a price, the first year from which every month covers at least 95%, and (`--csv`) every membership marked full, partial or none. Tests start where coverage is high, and the results say what was missing. Fully survivorship-free prices need a paid source such as Norgate Data.
+
+With Yahoo alone, the first run covered 68% of the members in 2010, 77% in 2015 and 90% in 2020; 95% only from 2024. The missing are mostly companies that were acquired, went bankrupt or were taken private, the ones whose absence flatters a backtest most.
+
+**Filling the gap from Tiingo.** Tiingo's end-of-day API keeps many delisted US stocks. With a free account (about 50 requests an hour, 1,000 a day) and its token in the `TIINGO_API_KEY` environment variable:
+
+```
+python -m factor fill --root data                 # every series Yahoo lacks that was a member from 2000 on, paced
+python -m factor fill --root data --limit 40      # a short run
+```
+
+It asks only for series with no prices, converts Tiingo's raw prices to today's split basis (as Yahoo's), and keeps a download only if its dates fit the memberships it is for (a reused ticker's new company is refused). Every attempt is recorded in `data/prices/_tiingo.csv`, so a run can stop at any time and the next one carries on. The token is read from the environment, never stored.
+
+**Measuring what is still missing.** RSP, the Invesco equal-weighted S&P 500 ETF, holds every member at the same weight since 2003, survivors or not. `python -m factor backtest` runs it next to "equal weight of all members" from our data: the gap between the two is the bias the missing companies still leave (plus RSP's fees, 0.2% a year).
 
 ## Engine
 
@@ -81,6 +96,7 @@ ruff check .
 python/factor/
   universe.py    S&P 500 membership: download, renames and reused tickers (series), members on a date
   prices.py      daily prices and dividends from Yahoo, one parquet file per ticker
+  tiingo.py      second source for delisted companies: paced downloads, split basis, fit to the memberships
   coverage.py    share of members with prices, per month and year; each membership full, partial or none
   panel.py       prices side by side on SPY's trading days; total-return index for ranking
   backtest.py    the portfolio engine: rebalance, costs, dividends after tax, delistings; hold and equal weight

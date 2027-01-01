@@ -94,12 +94,20 @@ def parse(data: bytes | str, changes: bytes | str | None = None) -> pd.DataFrame
     t["series"] = t["ticker"]
     final = {i: i for i in t.index}                        # each membership -> the last one of its rename chain
     if changes is not None:
+        t = _split_takeovers(t, renames(changes))
+        t["series"] = t["ticker"]
+        final = {i: i for i in t.index}
         nxt = {}                                           # interval index -> the interval its rename starts
         for r in renames(changes).itertuples():
             a = t.index[(t["ticker"] == r.old) & (t["end"] == r.date)]
             b = t.index[(t["ticker"] == r.new) & (t["start"] == r.date)]
             if len(a) == 1 and len(b) == 1:
                 nxt[a[0]] = b[0]
+            elif len(a) == 1:                              # same company, another share class (CMCSK -> CMCSA)
+                span = t.index[(t["ticker"] == r.new) & (t["start"] < r.date)
+                               & (t["end"].isna() | (t["end"] > r.date))]
+                if len(span) == 1:
+                    nxt[a[0]] = span[0]
         for i in t.index:
             j, seen = i, set()
             while j in nxt and j not in seen:
@@ -107,7 +115,54 @@ def parse(data: bytes | str, changes: bytes | str | None = None) -> pd.DataFrame
                 j = nxt[j]
             final[i] = j
             t.at[i, "series"] = t.at[j, "ticker"]
+        # an earlier membership of the same company under the same ticker, with no rename of its own
+        # (ACE Limited left in 2008 and came back in 2010 before becoming CB) follows the later one
+        for i in t.index:
+            if final[i] != i:
+                continue
+            same = [k for k in t.index if k != i and final[k] != k and t.at[k, "ticker"] == t.at[i, "ticker"]
+                    and t.at[k, "company"] == t.at[i, "company"]]
+            if same:
+                final[i] = final[same[0]]
+                t.at[i, "series"] = t.at[final[i], "ticker"]
     return _split_reused(t, final)
+
+
+def _same_company(a: str, b: str) -> bool:
+    """Loose match of two names of one company: the first word, ignoring case and any parenthesis
+    ("Comcast (Class A Special)" and "Comcast"; not "NationsBank" and "Bank of America")."""
+    def first(x: str) -> str:
+        x = str(x).split("(", 1)[0].strip().lower()
+        return x.split()[0] if x else ""
+    return first(a) == first(b)
+
+
+def _split_takeovers(t: pd.DataFrame, rn: pd.DataFrame) -> pd.DataFrame:
+    """Split a membership where an acquirer took over the target's ticker while the target was a member.
+
+    NationsBank bought BankAmerica in 1998 and took its ticker, BAC; the list shows one BAC membership
+    from 1996, named after today's company. Yahoo's BAC history is NationsBank's. So the BAC membership
+    is cut on the day NB became BAC: before it, the target (no prices under that ticker any more: it
+    gets a series of its own); from it, the acquirer, linked to NB by the rename. A second share class
+    folded into the first (Comcast's CMCSK into CMCSA) is the same company and is not cut.
+    """
+    t = t.copy()
+    for r in rn.sort_values("date").itertuples():
+        a = t[(t["ticker"] == r.old) & (t["end"] == r.date)]
+        if len(a) != 1 or ((t["ticker"] == r.new) & (t["start"] == r.date)).any():
+            continue
+        span = t[(t["ticker"] == r.new) & (t["start"] < r.date) & (t["end"].isna() | (t["end"] > r.date))]
+        if len(span) != 1 or _same_company(span.iloc[0]["company"], a.iloc[0]["company"]):
+            continue
+        i = span.index[0]
+        after = t.loc[i].copy()
+        after["start"] = r.date
+        t.at[i, "end"] = r.date
+        t.at[i, "company"] = f"{t.at[i, 'company']} (ticker's holder before {r.date.date()})"
+        t = pd.concat([t, after.to_frame().T], ignore_index=True)       # at once: a later rename may need it
+    t["start"] = pd.to_datetime(t["start"])
+    t["end"] = pd.to_datetime(t["end"])
+    return t.sort_values(["start", "ticker"]).reset_index(drop=True)
 
 
 def _split_reused(t: pd.DataFrame, final: dict) -> pd.DataFrame:

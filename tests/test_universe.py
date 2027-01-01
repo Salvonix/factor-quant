@@ -76,3 +76,31 @@ def test_bad_files_are_refused():
     with pytest.raises(ValueError, match="end before they start"):
         universe.parse("ticker,company,start_date,end_date\nX,X Corp,2020-01-10,2020-01-01\n")
     assert pd.isna(universe.parse("ticker,company,start_date,end_date\nX,X,2020-01-01,\n")["end"][0])
+
+
+INTERVALS = "ticker,company,start_date,end_date\n"
+CHANGES = "date,action,ticker,company,reason,related\n"
+
+
+def test_an_acquirer_taking_the_targets_ticker_splits_the_membership():
+    # NationsBank bought BankAmerica in 1998 and took BAC; the list shows one BAC membership since 1996
+    t = universe.parse(INTERVALS + "BAC,Bank of America,1996-01-02,\nNB,NationsBank,1996-01-02,1998-10-01\n",
+                       CHANGES + "1998-10-01,remove,NB,NationsBank,rename,BAC\n")
+    s = t.set_index(["ticker", "start"])["series"]
+    assert s[("NB", pd.Timestamp("1996-01-02"))] == "BAC"                 # NationsBank: Yahoo's BAC history
+    assert s[("BAC", pd.Timestamp("1998-10-01"))] == "BAC"
+    assert s[("BAC", pd.Timestamp("1996-01-02"))] == "BAC@19981001"       # BankAmerica itself: no prices
+    assert universe.members(t, "1997-06-02") == ["BAC", "BAC@19981001"]    # two companies, as it was
+
+
+def test_a_second_share_class_folded_into_the_first_is_one_company():
+    t = universe.parse(INTERVALS + "CMCSA,Comcast,2002-11-19,\nCMCSK,Comcast (Class A Special),2015-09-21,"
+                       "2015-12-14\n", CHANGES + "2015-12-14,remove,CMCSK,Comcast,rename,CMCSA\n")
+    assert set(t["series"]) == {"CMCSA"} and len(t) == 2                  # not cut, not split off
+
+
+def test_a_company_that_left_and_came_back_follows_its_later_rename():
+    # ACE Limited left in 2008, came back in 2010 and became CB (Chubb Limited) in 2016
+    t = universe.parse(INTERVALS + "ACE,ACE Limited,2002-01-30,2008-07-18\nACE,ACE Limited,2010-07-15,2016-01-15\n"
+                       "CB,Chubb Limited,2016-01-15,\n", CHANGES + "2016-01-15,remove,ACE,ACE Limited,rename,CB\n")
+    assert set(t["series"]) == {"CB"}

@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "factor-quant"
+version = "0.1.0"
+description = "Backtests stock-selection factors (momentum, dividend growth) on S&P 500 members as they were at each date, with moomoo costs, dividend tax and walk-forward testing against SPY"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = ["numpy", "pandas", "pyarrow"]
+
+[project.optional-dependencies]
+data = ["yfinance>=0.2.50"]
+dev = ["pytest", "ruff"]
+
+[tool.setuptools.packages.find]
+where = ["python"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+src = ["python", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

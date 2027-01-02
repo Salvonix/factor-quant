@@ -21,8 +21,6 @@ class Panel:
     open: pd.DataFrame           # date x ticker
     dividends: pd.DataFrame      # date x ticker, cash per share on the ex-date (0 where none)
     total_return: pd.DataFrame   # date x ticker, growth of 1 with dividends reinvested (before tax)
-    high: pd.DataFrame | None = None     # date x ticker (for stops and targets inside the day)
-    low: pd.DataFrame | None = None
 
     @property
     def dates(self) -> pd.DatetimeIndex:
@@ -35,16 +33,12 @@ class Panel:
 
     def history(self, on, days: int | None = None) -> Panel:
         """The panel up to and including ``on`` (what was known at that day's close), optionally the last ``days``."""
-        return self._rows(slice(None, pd.Timestamp(on)), days)
-
-    def _rows(self, sl, days=None) -> Panel:
-        def cut(f):
-            if f is None:
-                return None
-            f = f.loc[sl]
-            return f.iloc[-days:] if days is not None else f
-        return Panel(cut(self.close), cut(self.open), cut(self.dividends), cut(self.total_return),
-                     cut(self.high), cut(self.low))
+        sl = slice(None, pd.Timestamp(on))
+        p = Panel(self.close.loc[sl], self.open.loc[sl], self.dividends.loc[sl], self.total_return.loc[sl])
+        if days is not None:
+            p = Panel(p.close.iloc[-days:], p.open.iloc[-days:], p.dividends.iloc[-days:],
+                      p.total_return.iloc[-days:])
+        return p
 
 
 def total_return_index(close: pd.DataFrame, dividends: pd.DataFrame) -> pd.DataFrame:
@@ -64,11 +58,11 @@ def build(frames: dict[str, pd.DataFrame], calendar: pd.DatetimeIndex | None = N
             raise ValueError(f"no {benchmark} prices: the calendar comes from the benchmark")
         calendar = pd.DatetimeIndex(frames[benchmark]["date"]).sort_values()
     cols = {}
-    for name in ("close", "open", "dividends", "high", "low"):
+    for name in ("close", "open", "dividends"):
         cols[name] = pd.DataFrame({t: f.set_index("date")[name] for t, f in frames.items()}).reindex(calendar)
     cols["dividends"] = cols["dividends"].where(cols["close"].notna(), np.nan).fillna(0.0)
     tri = total_return_index(cols["close"], cols["dividends"])
-    return Panel(cols["close"], cols["open"], cols["dividends"], tri, cols["high"], cols["low"])
+    return Panel(cols["close"], cols["open"], cols["dividends"], tri)
 
 
 def load(root, tickers, start=None, end=None, benchmark: str = "SPY") -> Panel:
@@ -76,4 +70,5 @@ def load(root, tickers, start=None, end=None, benchmark: str = "SPY") -> Panel:
     names = list(dict.fromkeys([*tickers, benchmark]))
     frames = {t: prices.load(root, t) for t in names}
     p = build(frames, benchmark=benchmark)
-    return p._rows(slice(pd.Timestamp(start) if start else None, pd.Timestamp(end) if end else None))
+    sl = slice(pd.Timestamp(start) if start else None, pd.Timestamp(end) if end else None)
+    return Panel(p.close.loc[sl], p.open.loc[sl], p.dividends.loc[sl], p.total_return.loc[sl])

@@ -20,7 +20,7 @@ def summary(r: Result, benchmark: Result | None = None) -> dict:
     cagr = (v.iloc[-1] / r.capital) ** (1 / years) - 1
     vol = ret.std(ddof=1) * math.sqrt(DAYS)
     sharpe = ret.mean() / ret.std(ddof=1) * math.sqrt(DAYS) if ret.std(ddof=1) > 0 else math.nan
-    traded = r.trades.loc[r.trades["reason"] != "delisted"] if len(r.trades) else r.trades
+    traded = r.trades.loc[r.trades["reason"] == "rebalance"] if len(r.trades) else r.trades
     turnover = float((traded["qty"].abs() * traded["price"]).sum()) / v.mean() / years if len(traded) else 0.0
     out = {
         "start": v.index[0].date(), "end": v.index[-1].date(), "years": round(years, 1),

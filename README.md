@@ -19,6 +19,7 @@ It follows [intraday-quant](https://github.com/Salvonix/intraday-quant), which f
 | 3. Momentum | Done | 12-month return skipping the last month; top 50 equal weight, bottom 50 as a check; compared with equal weight on the same members; other lookbacks and sizes with `--grid` |
 | 4. Dividend growth | Done | Ten years of increases, known at each date; all growers and without the highest-yielding quarter; compared with equal weight, SPY and VIG |
 | 5. Report | Done | Growth and drawdown charts against SPY, headline tables, years, latest holdings and changes, as one HTML page |
+| 6. Swing trading | Engine | Each stock bought on its own signal and held for days or weeks until a stop, target, trailing stop, time limit or exit signal; four setups; next: walk-forward choice of the thresholds, then a daily runner |
 
 ## Survivorship bias, and why the universe changes over time
 
@@ -176,6 +177,42 @@ python -m factor report --root data --taxable --start 2017-01-01
 
 One self-contained HTML page (no server, opens offline): growth of the capital against SPY (log scale) and drawdowns, with every line's value on hover; the headline table from the start and from 2017; returns per year; and each basket's latest holdings with what came in and went out. It is written under `data/`, so it stays local.
 
+## Swing trading
+
+Steps 3 and 4 hold a whole basket and rebalance it on a schedule. `factor.swing` trades the other way, like intraday-quant but held overnight: each stock is bought when its own signal fires and sold when one of its exit rules does, then the cash goes to the next signal.
+
+- **Entry.** After each close, the setup flags candidates among that day's index members; the best-scored fill the free slots (10 by default) and are **bought at the next open**.
+- **Size by risk.** Each position risks 1% of the equity if its initial stop is hit (`shares = 1% x equity / (entry - stop)`), capped at 20% of the equity and by the cash: the same per-position risk portfolio-monitor shows.
+- **Exits**, checked every day, the first that applies wins:
+
+| Exit | Rule | Fill |
+|---|---|---|
+| Stop | `--stop-atr` ATRs (14-day average true range) under the entry | at the stop if the day's low reaches it; **at the open if it gaps under** |
+| Trailing stop | `--trail-atr` ATRs under the highest close since entry; only rises | the same |
+| Target | `--target-atr` ATRs over the entry | at the target, or at the open on a gap up; if stop and target are both in one day's range, the stop is assumed |
+| Time | `--max-days` trading days | next open |
+| Signal | the setup's exit signal at a close | next open |
+| Delisted | prices stop | last close |
+
+The four setups, each with its own default exits (every threshold can be changed on the command line):
+
+| Setup | Entry | Exit signal | Default exits |
+|---|---|---|---|
+| `breakout` | close at a new 50-day high, above the 200-day average | close under the 200-day average | stop 2 ATR, trailing 3 ATR |
+| `pullback` | above the 200-day average, 2-day RSI under 10 | close above the 5-day average (the bounce) | stop 3 ATR, 10 days at most |
+| `momentum` | in the top 50 members by 12-1 momentum | out of the top 100 | stop 3 ATR |
+| `cross` | 50-day average crosses above the 200-day | the cross back | stop 3 ATR |
+
+```
+python -m factor swing --root data                                       # all four with their defaults, vs SPY
+python -m factor swing --root data --setup breakout --stop-atr 1.5 --trail-atr 4 --positions 15
+python -m factor swing --root data --setup pullback --target-atr 2 --max-days 5 --trades data/pullback.csv
+```
+
+It reports the usual growth and risk numbers against SPY, and the closed trades: how many a year, share of winners, average win and loss, profit factor, days held, share of the time invested, and how many ended on each exit.
+
+Stops and targets are simulated on daily bars: a real stop order can fill worse in a fast market than the 5 bp slippage assumes, and the order of the high and the low inside a day is unknown (hence the stop-first rule). Changing thresholds until the numbers look good is fitting them to the past; the next step chooses them walk-forward, as intraday-quant did.
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -200,7 +237,9 @@ python/factor/
   momentum.py    12-1 momentum scores and the top or bottom basket
   dividends.py   ten years of dividend increases, known at each date; yield filter
   report.py      one HTML page: charts, tables, holdings
-  __main__.py    python -m factor universe | prices | fill | coverage | backtest | momentum | dividends | report
+  swing.py       swing engine: per-stock entries, ATR stops, trailing stops, targets, time and signal exits
+  setups.py      breakout, pullback, momentum rank and moving-average cross signals
+  __main__.py    python -m factor universe | prices | fill | coverage | backtest | momentum | dividends | report | swing
 tests/           pytest suite (a slice of the real membership file, a fake Yahoo)
 ```
 

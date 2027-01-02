@@ -10,6 +10,8 @@
     python -m factor momentum --root data --grid       the same for other lookbacks and basket sizes
     python -m factor dividends --root data             ten years of dividend increases against equal weight, SPY, VIG
     python -m factor report --root data                one HTML page: growth, drawdowns, years, holdings
+    python -m factor swing --root data                 swing trading: buy on a signal, hold, sell on stops and signals
+    python -m factor swing --root data --setup breakout --stop-atr 2 --trail-atr 3 --positions 10
 """
 from __future__ import annotations
 
@@ -19,7 +21,7 @@ from datetime import date
 
 import pandas as pd
 
-from factor import backtest, coverage, dividends, metrics, momentum, prices, report, tiingo, universe
+from factor import backtest, coverage, dividends, metrics, momentum, prices, report, setups, swing, tiingo, universe
 from factor import panel as panel_mod
 
 # downloaded with the members: SPY, RSP (the equal-weighted S&P 500), VIG (a dividend-growth fund)
@@ -87,7 +89,26 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
     r.add_argument("--slippage", type=float, default=5.0, help="basis points per side (default 5)")
     r.add_argument("--taxable", action="store_true", help="dividends taxed as in a Japanese taxable account")
-    for s in (u, p, f, c, b, m, v, r):
+    w = sub.add_parser("swing", help="buy on a signal, hold for days or weeks, sell on stops, targets, signals")
+    w.add_argument("--setup", default="all", choices=["all", *setups.SETUPS],
+                   help="entry and exit signals (default: all four, each with its own default exits)")
+    w.add_argument("--start", default="2010-01-01")
+    w.add_argument("--end", default=None)
+    w.add_argument("--since", default="2017-01-01", help="also report from this day (default 2017-01-01)")
+    w.add_argument("--stop-atr", type=float, default=None, help="initial stop, ATRs under the entry (0: none)")
+    w.add_argument("--trail-atr", type=float, default=None, help="trailing stop, ATRs under the high close (0: none)")
+    w.add_argument("--target-atr", type=float, default=None, help="take profit, ATRs over the entry (0: none)")
+    w.add_argument("--max-days", type=int, default=None, help="sell after this many trading days (0: no limit)")
+    w.add_argument("--no-signal-exit", action="store_true", help="ignore the setup's exit signal")
+    w.add_argument("--risk", type=float, default=0.01, help="equity lost if a stop is hit (default 0.01 = 1%%)")
+    w.add_argument("--positions", type=int, default=10, help="most positions at once (default 10)")
+    w.add_argument("--max-weight", type=float, default=0.20, help="largest position (default 0.20 of equity)")
+    w.add_argument("--trades", default=None, help="write every closed trade to this CSV")
+    w.add_argument("--capital", type=float, default=100_000.0)
+    w.add_argument("--course", choices=["basic", "advanced"], default="basic", help="moomoo fee course")
+    w.add_argument("--slippage", type=float, default=5.0, help="basis points per side (default 5)")
+    w.add_argument("--taxable", action="store_true", help="dividends taxed as in a Japanese taxable account")
+    for s in (u, p, f, c, b, m, v, r, w):
         s.add_argument("--root", default="data", help="data folder (default: data)")
     a = ap.parse_args(argv)
 
@@ -124,6 +145,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if a.cmd == "report":
         return run_report(a)
+
+    if a.cmd == "swing":
+        return run_swing(a)
 
     if a.cmd == "fill":
         t = universe.load(a.root)
@@ -220,6 +244,72 @@ def _report(a, p, bench, runs) -> None:
             print(_momentum_table(w, metrics.window(bench, a.since), w[0]).to_string())
         print("\nReturn per calendar year (%):")
         print((metrics.yearly_returns(bench, *runs) * 100).round(1).to_string())
+
+
+SWING_COLUMNS = ["cagr", "excess_cagr", "volatility", "sharpe", "max_drawdown", "worst_year", "avg_positions",
+                 "turnover_per_year", "commission", "beta", "alpha_per_year"]
+SWING_PCT = ["cagr", "excess_cagr", "volatility", "max_drawdown", "worst_year", "turnover_per_year",
+             "alpha_per_year"]
+
+
+def _swing_table(results, bench) -> pd.DataFrame:
+    shown = metrics.table(results, bench)[SWING_COLUMNS].copy()
+    shown[SWING_PCT] = shown[SWING_PCT].astype(float).mul(100).round(2)
+    for col, digits in (("sharpe", 2), ("beta", 2), ("avg_positions", 1), ("commission", 0)):
+        shown[col] = shown[col].astype(float).round(digits)
+    return shown.rename(columns={c: c + " %" for c in SWING_PCT}).rename(columns={"excess_cagr %": "vs_spy %"})
+
+
+def run_swing(a) -> int:
+    a.freq = "M"
+    t, p, extra, common = _setup(a)
+    costs, tax = common["costs"], common["dividend_tax"]
+    print(f"{len(p.close.columns)} tickers, {p.dates[0].date()} to {p.dates[-1].date()}; "
+          "signals at the close, trades at the next open, stops inside the day", flush=True)
+    mask = swing.membership(t, p.dates, p.close.columns)
+    bench = backtest.run(p, backtest.hold("SPY"), name="hold SPY", **common)
+    sizing = swing.Sizing(risk=a.risk, max_positions=a.positions, max_weight=a.max_weight)
+    names = list(setups.SETUPS) if a.setup == "all" else [a.setup]
+    runs = []
+    for key in names:
+        s = setups.make(key, p, mask)
+        e = s.exits
+        exits = swing.Exits(stop_atr=e.stop_atr if a.stop_atr is None else a.stop_atr,
+                            trail_atr=e.trail_atr if a.trail_atr is None else a.trail_atr,
+                            target_atr=e.target_atr if a.target_atr is None else a.target_atr,
+                            max_days=e.max_days if a.max_days is None else a.max_days,
+                            signal=not a.no_signal_exit)
+        rules = ", ".join(x for x in (f"stop {exits.stop_atr:g} ATR" if exits.stop_atr else "",
+                                      f"trail {exits.trail_atr:g} ATR" if exits.trail_atr else "",
+                                      f"target {exits.target_atr:g} ATR" if exits.target_atr else "",
+                                      f"max {exits.max_days} days" if exits.max_days else "",
+                                      "signal exit" if exits.signal else "") if x)
+        r = swing.run(p, s, mask, start=a.start, end=a.end, capital=a.capital, costs=costs, exits=exits,
+                      sizing=sizing, dividend_tax=tax, name=s.name)
+        runs.append(r)
+        print(f"  {s.name} ({rules}): {len(r.round_trips)} trades", flush=True)
+    if a.trades:
+        pd.concat([r.round_trips.assign(setup=r.name) for r in runs]).to_csv(a.trades, index=False)
+        print(f"  closed trades: {a.trades}")
+
+    with pd.option_context("display.width", 220, "display.max_columns", 30):
+        print(f"\nFrom {bench.daily.index[0].date()} ({a.positions} positions at most, "
+              f"{a.risk:.1%} of equity at risk per trade):")
+        print(_swing_table(runs, bench).to_string())
+        stats = pd.DataFrame({r.name: swing.trade_stats(r) for r in runs}).T.fillna(0)
+        for col in ("win_rate", "avg_win", "avg_loss", "exposure"):
+            if col in stats:
+                stats[col] = (stats[col].astype(float) * 100).round(1)
+        stats = stats.rename(columns={"win_rate": "win_rate %", "avg_win": "avg_win %", "avg_loss": "avg_loss %",
+                                      "exposure": "invested %"})
+        print("\nClosed trades:")
+        print(stats.astype(float).round(2).to_string())
+        if a.since and pd.Timestamp(a.since) > bench.daily.index[0]:
+            print(f"\nFrom {a.since} (the years with full data):")
+            print(_swing_table([metrics.window(r, a.since) for r in runs], metrics.window(bench, a.since)).to_string())
+        print("\nReturn per calendar year (%):")
+        print((metrics.yearly_returns(bench, *runs) * 100).round(1).to_string())
+    return 0
 
 
 def run_report(a) -> int:

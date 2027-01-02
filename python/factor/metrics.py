@@ -56,6 +56,24 @@ def yearly_returns(*results: Result) -> pd.DataFrame:
     return pd.DataFrame(cols)
 
 
+def window(r: Result, start) -> Result:
+    """``r`` seen from ``start`` on, as if it had begun there with the value it had the day before.
+
+    For reporting a sub-period of one run (e.g. the years with full data) without running it again.
+    Commission counts the trades in the window; dividends are not split by date, so they show as NaN.
+    """
+    start = pd.Timestamp(start)
+    before = r.daily.loc[r.daily.index < start]
+    daily = r.daily.loc[r.daily.index >= start].copy()
+    if daily.empty:
+        raise ValueError(f"{r.name}: nothing from {start.date()} on")
+    capital = float(before["value"].iloc[-1]) if len(before) else r.capital
+    daily.iloc[0, daily.columns.get_loc("ret")] = daily["value"].iloc[0] / capital - 1
+    trades = r.trades.loc[pd.to_datetime(r.trades["date"]) >= start] if len(r.trades) else r.trades
+    return Result(r.name, daily, trades, {d: w for d, w in r.targets.items() if d >= start},
+                  float("nan"), float("nan"), float(trades["commission"].sum()) if len(trades) else 0.0, capital)
+
+
 def table(results: list[Result], benchmark: Result) -> pd.DataFrame:
     """One row per result (benchmark first) with the headline numbers."""
     rows = {benchmark.name: summary(benchmark, benchmark)}

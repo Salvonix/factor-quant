@@ -8,7 +8,7 @@ The rules are **factors**: traits of a stock that, across many stocks, tend to e
 
 It follows [intraday-quant](https://github.com/Salvonix/intraday-quant), which found that no intraday strategy beats its costs on a retail account: every edge it found was smaller than the ~0.3% a round trip costs. Holding for months instead of minutes changes the arithmetic: the same cost against moves of several percent. Companion projects: [optlib-quant](https://github.com/Salvonix/optlib-quant) (option pricing) and [mmsim-quant](https://github.com/Salvonix/mmsim-quant) (a market-making simulator).
 
-> Status: step 1 (data) and step 2 (engine) built: the S&P 500 membership history, daily prices with dividends, a coverage report, and a portfolio engine with moomoo costs and dividend tax. Next: momentum, once the coverage report says from which year the data can be trusted.
+> Status: all five steps built. **Result: neither factor beats holding SPY.** Momentum picks better stocks than average, but costs and extra risk eat the edge; dividend growth gives a smoother ride (lower volatility, smaller losses in bad years) at about the index's return. See Results.
 
 ## Plan
 
@@ -16,9 +16,9 @@ It follows [intraday-quant](https://github.com/Salvonix/intraday-quant), which f
 |---|---|---|
 | 1. Data | Done | S&P 500 members on each day since 1996; daily prices and dividends from Yahoo, delisted companies from Tiingo; coverage report; RSP as a check on what is still missing |
 | 2. Engine | Done | Monthly (or quarterly, yearly) rebalancing; moomoo fees and slippage (from intraday-quant); total returns with the US dividend tax taken off; SPY as the benchmark, with its dividends |
-| 3. Momentum | | 12-month return skipping the last month; top 10-20% equal weight; crash periods; walk-forward choice of the variant |
-| 4. Dividend growth | | Ten years of increases, known at each date; compared with momentum and SPY |
-| 5. Report | | Equity curve against SPY, holdings and trades at each rebalance, as one HTML page |
+| 3. Momentum | Done | 12-month return skipping the last month; top 50 equal weight, bottom 50 as a check; compared with equal weight on the same members; other lookbacks and sizes with `--grid` |
+| 4. Dividend growth | Done | Ten years of increases, known at each date; all growers and without the highest-yielding quarter; compared with equal weight, SPY and VIG |
+| 5. Report | Done | Growth and drawdown charts against SPY, headline tables, years, latest holdings and changes, as one HTML page |
 
 ## Survivorship bias, and why the universe changes over time
 
@@ -80,6 +80,102 @@ python -m factor backtest --root data --start 2010-01-01 --freq Q --course advan
 
 Equal weight of every member is the first check of the engine on real data: it is a known quantity (it has beaten the cap-weighted index over long periods, mostly through smaller companies, and lagged it when the largest ones led).
 
+## How far the data can be trusted
+
+With Yahoo and Tiingo together, the prices cover 64% of the members in 2005, 84% in 2010, 91% in 2015 and at least 95% in every month from 2018. The missing ones are mostly companies that went bankrupt or were bought, so a basket that includes only the survivors looks better than it was.
+
+The engine's equal weight of all members measures the gap against RSP, the real equal-weighted S&P 500 ETF. Over 2005-2010 it beat RSP by about 3% a year, over 2011-2016 by about 0.6%, and from 2017 it lands within a fraction of a percent of it: with full data the engine reproduces the real fund. So:
+
+- results are reported **from 2010**, and again **from 2017**, the years with full data;
+- each strategy is compared with **equal weight on the same members**, not only with SPY: both miss the same companies, so much of the bias cancels in the difference.
+
+## Momentum
+
+`factor.momentum` scores each member at a rebalance date's close by its total return (dividends reinvested) from 12 months to 1 month ago, and holds the top 50 with equal weights until the next month. The last month is left out because over a few weeks stocks tend to reverse. A stock needs a full year of prices to get a score. The bottom 50 are run too, as a check: if the signal carries information, the top should beat the bottom.
+
+The parameters are the textbook ones (Jegadeesh and Titman, 1993), fixed before looking at these data, so nothing is fitted and no walk-forward is needed. `--grid` shows how much the result moves with other choices (lookback 6, 9 or 12 months; 25, 50 or 100 names).
+
+```
+python -m factor momentum --root data                        # from 2010, and from 2017
+python -m factor momentum --root data --grid                 # plus lookbacks 6/9/12 months x 25/50/100 names
+python -m factor momentum --root data --freq Q --taxable     # quarterly, dividends taxed as in a Japanese taxable account
+```
+
+Momentum is where missing data hurts most: its losers are the stocks most likely to vanish, which flatters the bottom basket less than it flatters a buy-everything basket, but can still move the numbers. Read the 2017 table as the check.
+
+## Dividend growth
+
+`factor.dividends` sums each member's dividends per calendar year by ex-date and keeps the members whose yearly dividend rose in each of the last ten **complete** years (eleven years of dividends, all above zero, with prices from the start: a company that listed later has no record, not a record of zeros). Only dividends already paid at the rebalance date count, and they are on today's split basis, so a split is not a cut.
+
+Two baskets, both equally weighted and rebalanced quarterly (the signal changes once a year):
+
+- **all growers**;
+- **without the highest-yielding quarter** of them, like Vanguard's VIG: a very high yield often means the market expects a cut.
+
+Summing by calendar year is strict: a payment that slips from December into January makes one year look short and the next long, and a special dividend looks like a cut the year after. Both drop a company for a while; neither adds one. The real VIG fund is run alongside as a check (it is cap-weighted, so it will not match exactly).
+
+```
+python -m factor prices --root data --tickers VIG            # once: the real fund, for the comparison
+python -m factor dividends --root data                       # from 2010, and from 2017; today's qualifying members
+python -m factor dividends --root data --taxable             # dividends taxed as in a Japanese taxable account
+```
+
+The basic fee course is the default: it charges by value, which suits many small orders (the advanced course's per-order minimum made equal weight of 500 stocks cost six times as much).
+
+## Results
+
+### Momentum (12-1, top 50, monthly)
+
+S&P 500 members, 100,000 USD, moomoo basic course, 5 bp slippage a side, US dividend tax. CAGR in % a year:
+
+| | From 2010 | From 2017 |
+|---|---|---|
+| Hold SPY | **13.3** | **14.0** |
+| Equal weight, all members | 11.9 | 10.9 |
+| Momentum, top 50 | 12.5 | 12.9 |
+| Momentum, bottom 50 | 9.7 | 8.4 |
+| Momentum, top 50, advanced course | 12.7 | 13.5 |
+| Momentum, top 50, quarterly | 12.0 | 13.2 |
+
+- **The signal is real.** The top 50 beat the bottom 50 by 3-5% a year and beat equal weight on the same members by 0.5% (from 2010) to 2% (from 2017). The gap is larger in the years with full data, so it is not an artefact of the missing companies.
+- **It does not beat SPY.** Turnover is about 720% a year; at roughly 0.18% a trade that costs about 1.3% a year, more than the edge. Before costs it would be about level with SPY, with more risk: volatility 22% against 17%, Sharpe 0.64 against 0.82, beta 1.1. And from 2017 the largest companies led (SPY beat equal weight by 3% a year), which a basket of equally weighted picks starts behind.
+- **Cheaper trading helps a little, not enough.** The advanced course adds 0.2-0.5% a year; rebalancing quarterly halves turnover but the signal goes stale, and the two roughly cancel.
+- **The textbook crashes are there.** When beaten-down stocks rebound, momentum holds the wrong ones: 2016 (after the 2015 oil crash) top 50 +2.4% against bottom 50 +41.8%; 2021 (after COVID) +16.9% against +41.1%. In a slow bear market it protects: 2022 -0.5% against SPY's -18.3%.
+- **No setting stands out.** Lookbacks of 6, 9 and 12 months with 25, 50 or 100 names give 10.9-14.0% a year; one of the nine beats SPY, which, picked after the fact, would be data mining. Larger baskets have smaller drawdowns and less turnover.
+
+The same lesson as intraday-quant, at a longer horizon: the edge exists but is smaller than what it costs to trade it, among large US companies where momentum is known to be weaker than in small ones.
+
+### Dividend growth (ten years of increases, quarterly)
+
+Same settings. CAGR in % a year:
+
+| | From 2010 | From 2017 | From 2010, Japanese taxable account |
+|---|---|---|---|
+| Hold SPY | **13.3** | **14.0** | **12.9** |
+| Hold VIG (the real fund) | 12.0 | 12.8 | 11.6 |
+| Dividend growth, all (about 110-140 names) | 12.6 | 11.3 | 12.1 |
+| Dividend growth, top 25% yield out | 12.4 | 11.2 | 11.9 |
+| Equal weight, all members | 12.0 | 11.1 | 11.6 |
+
+- **The rule picks the right companies**: 169 members qualify at the end of 2026, long-time raisers such as ABT, ADP, AFL, CL, CLX and CVX among them.
+- **Lower risk is what it buys.** From 2010 it has the best risk-adjusted numbers of everything tested: Sharpe 0.85 against SPY's 0.82, volatility 15.4% against 17.1%, beta 0.82, worst year -6.7%. It held up in bad years (2022: -6.7% against -18.3%; 2018: -2.2% against -4.7%) and lagged when the largest companies led (2023: +8.4% against +26.0%).
+- **It does not beat the index on return.** From 2017, with full data, it is level with equal weight (+0.2% a year); VIG beats it by weighting by size (more Apple, Microsoft, Broadcom), not by choosing better.
+- **Leaving out the highest yields adds nothing** and raises turnover from 50% to 74% a year.
+- **Tax widens the gap.** In a Japanese taxable account (about 28% on US dividends) it loses 0.55% a year against SPY's 0.37%: it pays more dividends. Capital gains tax, not modelled, would add to that, since the basket sells every quarter while SPY defers it. In NISA neither applies.
+
+### What this adds up to
+
+Among large US companies, both textbook factors are real but small: the momentum winners beat the losers, and the dividend raisers lose less in bad years. After a retail account's costs and taxes, neither beats buying SPY. Of the two, dividend growth is the one worth holding, for a smoother ride rather than a higher return.
+
+## Report
+
+```
+python -m factor report --root data                          # data/reports/factor-report.html
+python -m factor report --root data --taxable --start 2017-01-01
+```
+
+One self-contained HTML page (no server, opens offline): growth of the capital against SPY (log scale) and drawdowns, with every line's value on hover; the headline table from the start and from 2017; returns per year; and each basket's latest holdings with what came in and went out. It is written under `data/`, so it stays local.
+
 ## Install and test
 
 Requires Python 3.11 or newer.
@@ -100,8 +196,11 @@ python/factor/
   coverage.py    share of members with prices, per month and year; each membership full, partial or none
   panel.py       prices side by side on SPY's trading days; total-return index for ranking
   backtest.py    the portfolio engine: rebalance, costs, dividends after tax, delistings; hold and equal weight
-  metrics.py     CAGR, volatility, Sharpe, drawdown, turnover, costs; beta and alpha against SPY
-  __main__.py    python -m factor universe | prices | coverage | backtest
+  metrics.py     CAGR, volatility, Sharpe, drawdown, turnover, costs; beta and alpha against SPY; sub-periods
+  momentum.py    12-1 momentum scores and the top or bottom basket
+  dividends.py   ten years of dividend increases, known at each date; yield filter
+  report.py      one HTML page: charts, tables, holdings
+  __main__.py    python -m factor universe | prices | fill | coverage | backtest | momentum | dividends | report
 tests/           pytest suite (a slice of the real membership file, a fake Yahoo)
 ```
 
